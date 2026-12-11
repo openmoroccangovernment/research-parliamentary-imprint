@@ -6,9 +6,11 @@ As of 2026-12-03: the latest bill version date the corpus holds. The corpus pipe
 
 ## Data used
 
-- Dataset: `v20261211T013927Z` (pinned; cut 2026-12-11T01:38:18.528Z), read instead of the api.
-- Bills: the dataset's `source-documents` where type is bill (250 rows).
-- Enacted laws: the dataset's `entries` filtered to `loi,dahir,dahir-loi` (9967 rows).
+- Corpus API: `https://api.journal.openmoroccangovernment.site` (read-only, JSON:API 1.1).
+- Bills: `/registry?filter[type]=bill`, fully paginated (250 rows over 3 pages; `meta.total` said 250).
+- `/bills` endpoint: absent (registry path used); the script probes for it and would use it when it appears, while the registry path keeps working.
+- Enacted laws: `/entries` filtered to the Bulletin's law-carrying index types (`loi,dahir,dahir-loi`), fully paginated (10048 rows over 101 pages; `meta.total` said 10048).
+- Registry counts: 246244 documents across the corpus.
 - Elections: the parliamentary elections of 25 November 2011, 7 October 2016 and 8 September 2021; activity windows of 180 days on each side.
 
 ## Bills
@@ -68,8 +70,8 @@ Outcome heuristic (latest version wording, or an enacted-law match):
 
 | measure | value |
 |---|---|
-| enacted-law entries read | 9967 |
-| entries with a text number | 9855 |
+| enacted-law entries read | 10048 |
+| entries with a text number | 9931 |
 | bills | 122 |
 | bills with a number | 122 |
 | matched by the bill number in the entry title | 64 |
