@@ -22,6 +22,14 @@ JSON:API collections itself and writes `data/versions.csv`, `data/bills.csv`,
 `data/passage.csv` and `report.md`. Re-running on unchanged data produces no
 diff.
 
+A pinned corpus dataset can feed it instead of the API (the version is then
+recorded in the report):
+
+```sh
+DATASET_VERSION=v20261211T005423Z python sync.py   # through /dataset/{version}
+DATASET_DIR=/tmp/datasets python sync.py            # a local publication (its latest.json)
+```
+
 A daily GitHub Actions workflow (`.github/workflows/sync.yml`) runs the sync
 and commits the outputs when they changed; it can also be dispatched by hand.
 

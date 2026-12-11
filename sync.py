@@ -17,6 +17,7 @@ wall-clock timestamps.
 from __future__ import annotations
 
 import csv
+import gzip
 import json
 import os
 import re
@@ -32,6 +33,10 @@ from datetime import date, timedelta
 from pathlib import Path
 
 API = (os.environ.get("CORPUS_API") or "https://api.journal.openmoroccangovernment.site").rstrip("/")
+# A pinned corpus dataset (services/datasets of journal.omg.ma): a published directory
+# (DATASET_DIR, its latest.json) or a version served at /dataset/{version} (DATASET_VERSION).
+DATASET_DIR = os.environ.get("DATASET_DIR") or None
+DATASET_VERSION = os.environ.get("DATASET_VERSION") or None
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 PAGE_SIZE = 100
@@ -154,6 +159,58 @@ def probe_bills_endpoint() -> tuple[bool, str]:
     except CorpusError:
         pass
     return False, "absent (registry path used)"
+
+
+# ---------------------------------------------------------------------------
+# Dataset
+# ---------------------------------------------------------------------------
+
+
+def dataset_manifest() -> dict | None:
+    """The pinned dataset's manifest, from DATASET_DIR or DATASET_VERSION."""
+    if DATASET_DIR:
+        with open(os.path.join(DATASET_DIR, "latest.json"), encoding="utf-8") as handle:
+            return json.load(handle)
+    if DATASET_VERSION:
+        return get_json(f"{API}/dataset/{urllib.parse.quote(DATASET_VERSION, safe='')}")
+    return None
+
+
+def dataset_rows(manifest: dict, name: str) -> list[dict]:
+    """One table of the pinned dataset, as the database rows it carries."""
+    entry = next((table for table in manifest.get("tables") or [] if table["name"] == name), None)
+    if entry is None:
+        return []
+    version = manifest["version"]
+    if DATASET_DIR:
+        path = os.path.join(DATASET_DIR, version, entry["file"])
+        if not os.path.exists(path):
+            return []
+        with gzip.open(path, "rt", encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle if line.strip()]
+    url = f"{API}/dataset/{urllib.parse.quote(version, safe='')}/{urllib.parse.quote(entry['file'], safe='')}"
+    body = http_get(url, accept="application/gzip")
+    return [json.loads(line) for line in body.decode("utf-8").splitlines() if line.strip()]
+
+
+def registry_resource(row: dict) -> dict:
+    """A SourceDocument row as the api's registry resource (the shape norm_row reads)."""
+    return {
+        "type": "registry",
+        "id": f"{row.get('kind')}/{row.get('key')}",
+        "attributes": dict(row),
+    }
+
+
+def entry_resource(row: dict) -> dict:
+    """An Entry row as the api's entry resource (the shape norm_entry reads)."""
+    attributes = dict(row)
+    attributes["issue"] = row.get("number")
+    return {
+        "type": "entries",
+        "id": f"{row.get('language')}/{row.get('number')}/{row.get('position')}",
+        "attributes": attributes,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -661,32 +718,46 @@ def write_report(study: dict, sources: dict) -> str:
 
     lines.append("## Data used")
     lines.append("")
-    lines.append(f"- Corpus API: `{API}` (read-only, JSON:API 1.1).")
-    lines.append(
-        "- Bills: `/registry?filter[type]=bill`, fully paginated "
-        f"({sources['registry_rows']} rows over {sources['registry_pages']} pages; "
-        f"`meta.total` said {fmt_number(sources['registry_total'])})."
-    )
-    lines.append(
-        f"- `/bills` endpoint: {sources['bills_note']}; the script probes for it "
-        "and would use it when it appears, while the registry path keeps working."
-    )
-    if sources["entries_error"]:
+    if sources.get("dataset_version"):
         lines.append(
-            f"- Enacted laws: `/entries` was unavailable this run ({sources['entries_error']}); "
-            "no matching was attempted."
+            f"- Dataset: `{sources['dataset_version']}` (pinned; cut "
+            f"{sources.get('dataset_as_of') or 'unknown'}), read instead of the api."
+        )
+        lines.append(
+            "- Bills: the dataset's `source-documents` where type is bill "
+            f"({sources['registry_rows']} rows)."
+        )
+        lines.append(
+            f"- Enacted laws: the dataset's `entries` filtered to `{ENACTED_TYPES}` "
+            f"({sources['entries_rows']} rows)."
         )
     else:
+        lines.append(f"- Corpus API: `{API}` (read-only, JSON:API 1.1).")
         lines.append(
-            f"- Enacted laws: `/entries` filtered to the Bulletin's law-carrying index "
-            f"types (`{ENACTED_TYPES}`), fully paginated "
-            f"({sources['entries_rows']} rows over {sources['entries_pages']} pages; "
-            f"`meta.total` said {fmt_number(sources['entries_total'])})."
+            "- Bills: `/registry?filter[type]=bill`, fully paginated "
+            f"({sources['registry_rows']} rows over {sources['registry_pages']} pages; "
+            f"`meta.total` said {fmt_number(sources['registry_total'])})."
         )
-    if sources["counts_total"] is not None:
         lines.append(
-            f"- Registry counts: {fmt_number(sources['counts_total'])} documents across the corpus."
+            f"- `/bills` endpoint: {sources['bills_note']}; the script probes for it "
+            "and would use it when it appears, while the registry path keeps working."
         )
+        if sources["entries_error"]:
+            lines.append(
+                f"- Enacted laws: `/entries` was unavailable this run ({sources['entries_error']}); "
+                "no matching was attempted."
+            )
+        else:
+            lines.append(
+                f"- Enacted laws: `/entries` filtered to the Bulletin's law-carrying index "
+                f"types (`{ENACTED_TYPES}`), fully paginated "
+                f"({sources['entries_rows']} rows over {sources['entries_pages']} pages; "
+                f"`meta.total` said {fmt_number(sources['entries_total'])})."
+            )
+        if sources["counts_total"] is not None:
+            lines.append(
+                f"- Registry counts: {fmt_number(sources['counts_total'])} documents across the corpus."
+            )
     lines.append(
         "- Elections: the parliamentary elections of 25 November 2011, 7 October 2016 "
         "and 8 September 2021; activity windows of 180 days on each side."
@@ -947,71 +1018,120 @@ def main() -> int:
         "bills_note": "",
         "counts_total": None,
         "counts_error": None,
+        "dataset_version": None,
+        "dataset_as_of": None,
     }
     availability = []
 
+    dataset = None
+    if DATASET_DIR or DATASET_VERSION:
+        try:
+            dataset = dataset_manifest()
+        except (OSError, json.JSONDecodeError, CorpusError) as exc:
+            sources["registry_error"] = f"dataset: {exc}"
+        if dataset:
+            sources["dataset_version"] = dataset.get("version")
+            sources["dataset_as_of"] = dataset.get("asOf")
+            availability.append(
+                ["corpus dataset", f"{dataset.get('version')} (cut {dataset.get('asOf')})"]
+            )
+
     # Bills: the registry path is the one that keeps working.
     registry_raw: list[dict] = []
-    try:
-        registry_raw, pages, total = fetch_collection(
-            "/registry",
-            {"filter[type]": "bill", "page[size]": PAGE_SIZE, "sort": "kind,key"},
+    if dataset:
+        registry_raw = [
+            registry_resource(row)
+            for row in dataset_rows(dataset, "source-documents")
+            if (row.get("type") or "") == "bill"
+        ]
+        sources.update(
+            registry_rows=len(registry_raw), registry_pages=0, registry_total=len(registry_raw)
         )
-        sources.update(registry_rows=len(registry_raw), registry_pages=pages, registry_total=total)
-        availability.append(["/registry?filter[type]=bill", f"ok ({len(registry_raw)} rows)"])
-    except CorpusError as exc:
-        sources["registry_error"] = str(exc)
-        availability.append(["/registry?filter[type]=bill", f"unavailable: {exc}"])
-        if csv_has_rows(DATA / "bills.csv"):
-            print(
-                "sync: /registry is unavailable and data/bills.csv holds the last good "
-                "outputs; keeping them instead of overwriting them with empty data.",
-                file=sys.stderr,
-            )
-            return 1
-
-    # A future /bills endpoint, probed every run.
-    bills_present, bills_note = probe_bills_endpoint()
-    sources["bills_present"] = bills_present
-    sources["bills_note"] = bills_note
-    availability.append(["/bills", "ok" if bills_present else bills_note])
-    bills_raw: list[dict] = []
-    if bills_present:
+        availability.append(
+            ["dataset source-documents (type=bill)", f"ok ({len(registry_raw)} rows)"]
+        )
+    else:
         try:
-            bills_raw, _, _ = fetch_collection("/bills", {"page[size]": PAGE_SIZE})
+            registry_raw, pages, total = fetch_collection(
+                "/registry",
+                {"filter[type]": "bill", "page[size]": PAGE_SIZE, "sort": "kind,key"},
+            )
+            sources.update(registry_rows=len(registry_raw), registry_pages=pages, registry_total=total)
+            availability.append(["/registry?filter[type]=bill", f"ok ({len(registry_raw)} rows)"])
         except CorpusError as exc:
-            sources["bills_note"] = f"declared but unreadable ({exc}); registry path used"
-            availability[-1] = ["/bills", sources["bills_note"]]
+            sources["registry_error"] = str(exc)
+            availability.append(["/registry?filter[type]=bill", f"unavailable: {exc}"])
+            if csv_has_rows(DATA / "bills.csv"):
+                print(
+                    "sync: /registry is unavailable and data/bills.csv holds the last good "
+                    "outputs; keeping them instead of overwriting them with empty data.",
+                    file=sys.stderr,
+                )
+                return 1
+
+    # A future /bills endpoint, probed every run that reads the api.
+    bills_raw: list[dict] = []
+    if dataset:
+        sources["bills_note"] = "not probed (pinned dataset)"
+        availability.append(["/bills", sources["bills_note"]])
+    else:
+        bills_present, bills_note = probe_bills_endpoint()
+        sources["bills_present"] = bills_present
+        sources["bills_note"] = bills_note
+        availability.append(["/bills", "ok" if bills_present else bills_note])
+        if bills_present:
+            try:
+                bills_raw, _, _ = fetch_collection("/bills", {"page[size]": PAGE_SIZE})
+            except CorpusError as exc:
+                sources["bills_note"] = f"declared but unreadable ({exc}); registry path used"
+                availability[-1] = ["/bills", sources["bills_note"]]
 
     # Enacted laws: optional for the primary study, required only for matching.
     entries_raw: list[dict] = []
-    try:
-        entries_raw, pages, total = fetch_collection(
-            "/entries",
-            {"filter[type]": ENACTED_TYPES, "page[size]": PAGE_SIZE, "sort": "issue,position"},
+    if dataset:
+        wanted = set(ENACTED_TYPES.split(","))
+        entries_raw = [
+            entry_resource(row)
+            for row in dataset_rows(dataset, "entries")
+            if (row.get("type") or "") in wanted
+        ]
+        sources.update(
+            entries_rows=len(entries_raw), entries_pages=0, entries_total=len(entries_raw)
         )
-        sources.update(entries_rows=len(entries_raw), entries_pages=pages, entries_total=total)
-        availability.append(["/entries (law-carrying types)", f"ok ({len(entries_raw)} rows)"])
-    except CorpusError as exc:
-        sources["entries_error"] = str(exc)
-        availability.append(["/entries (law-carrying types)", f"unavailable: {exc}"])
-        if csv_has_rows(DATA / "bills.csv"):
-            print(
-                "sync: /entries is unavailable and data/bills.csv holds the last good "
-                "outputs; keeping them instead of dropping the matching section.",
-                file=sys.stderr,
+        availability.append(
+            ["dataset entries (law-carrying types)", f"ok ({len(entries_raw)} rows)"]
+        )
+    else:
+        try:
+            entries_raw, pages, total = fetch_collection(
+                "/entries",
+                {"filter[type]": ENACTED_TYPES, "page[size]": PAGE_SIZE, "sort": "issue,position"},
             )
-            return 1
+            sources.update(entries_rows=len(entries_raw), entries_pages=pages, entries_total=total)
+            availability.append(["/entries (law-carrying types)", f"ok ({len(entries_raw)} rows)"])
+        except CorpusError as exc:
+            sources["entries_error"] = str(exc)
+            availability.append(["/entries (law-carrying types)", f"unavailable: {exc}"])
+            if csv_has_rows(DATA / "bills.csv"):
+                print(
+                    "sync: /entries is unavailable and data/bills.csv holds the last good "
+                    "outputs; keeping them instead of dropping the matching section.",
+                    file=sys.stderr,
+                )
+                return 1
 
     counts_raw = None
-    try:
-        counts_document = get_json(f"{API}/registry/counts")
-        counts_raw = counts_document
-        sources["counts_total"] = (counts_document.get("meta") or {}).get("total")
-        availability.append(["/registry/counts", "ok"])
-    except CorpusError as exc:
-        sources["counts_error"] = str(exc)
-        availability.append(["/registry/counts", f"unavailable: {exc}"])
+    if dataset:
+        availability.append(["/registry/counts", "skipped (pinned dataset)"])
+    else:
+        try:
+            counts_document = get_json(f"{API}/registry/counts")
+            counts_raw = counts_document
+            sources["counts_total"] = (counts_document.get("meta") or {}).get("total")
+            availability.append(["/registry/counts", "ok"])
+        except CorpusError as exc:
+            sources["counts_error"] = str(exc)
+            availability.append(["/registry/counts", f"unavailable: {exc}"])
 
     # Normalise and group.
     rows = merge_rows(
