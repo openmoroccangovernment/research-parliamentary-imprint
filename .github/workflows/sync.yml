@@ -1,0 +1,43 @@
+name: sync
+
+on:
+  schedule:
+    # Daily at 03:17 UTC, off-peak.
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: sync-corpus
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      CORPUS_API: https://api.journal.openmoroccangovernment.site
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Sync the corpus study
+        run: python sync.py
+
+      - name: Commit and push when the outputs changed
+        run: |
+          if [ -z "$(git status --porcelain -- data report.md)" ]; then
+            echo "No change in data/ or report.md."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data report.md
+          git commit -m "sync: corpus study outputs"
+          git push

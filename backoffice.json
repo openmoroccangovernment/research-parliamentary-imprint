@@ -1,0 +1,13 @@
+{
+  "data": {
+    "type": "research-projects",
+    "attributes": {
+      "title": "Parliament's Imprint",
+      "description": "What the Moroccan parliament actually changes: bill versions, government versus members' bills, surviving stages, time in passage, and activity around the 2011, 2016 and 2021 elections.",
+      "url": "https://github.com/openmoroccangovernment/research-parliamentary-imprint",
+      "body": "**Question.** What does the Moroccan parliament actually change? Government bills versus members' bills, the versions between them, which stages survive, time in passage, and the claim that legislation is instrumentalised just before elections.\n\n**Method.** We read every bill version the journal.omg.ma corpus holds (`/registry?filter[type]=bill`), group them by Work IRI, and classify them as government (*projet de loi*) or members' (*proposition de loi*), organic variants, by chamber and language. Stage wording in titles is a documented heuristic, never a certified status. Passage time is the span between the first and last dated version. Enacted laws are matched cautiously against Bulletin officiel entries (the bill's number cited in the promulgating dahir's title), with the match rate reported, never forced. Activity around the 2011, 2016 and 2021 elections is counted in 180-day windows.\n\n**Outputs.** `data/versions.csv`, `data/bills.csv`, `data/passage.csv` and `report.md`, regenerated daily by `sync.py`.\n\n**Partners.** Parliamentary monitoring NGOs.\n\n**Limits.** The corpus pipeline is still running, so coverage is partial. The bill slice is the Chamber of Councillors' Arabic edition. Titles are the source's wording, not a vote record. Old dates are sparse, so the early election windows mostly measure coverage.",
+      "active": true,
+      "position": 3
+    }
+  }
+}
